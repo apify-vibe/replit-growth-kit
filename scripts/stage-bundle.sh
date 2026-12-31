@@ -6,19 +6,36 @@
 #      the skills without GitHub access.
 # Token: APIFY_TOKEN parsed from ~/.claude/.env (never sourced, never printed).
 set -euo pipefail
+# Nothing this script starts gets the caller's environment: the validator is a package from npm.
+for name in $(compgen -e); do
+  case "$name" in PATH|HOME|TMPDIR) ;; *) export -n "$name" ;; esac
+done
+# The download and the upload also get the proxy settings. A proxy URL can hold a user name and
+# password, so only [scheme://]host[:port] and plain NO_PROXY lists are passed on.
+PLAIN_PROXY='^([A-Za-z][A-Za-z0-9+.-]*://)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?/?$'
+PLAIN_LIST='^[][A-Za-z0-9.,:*_/ -]+$'
+with_network() (
+  for name in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; do
+    if [[ "${!name:-}" =~ $PLAIN_PROXY ]]; then export "$name"; fi
+  done
+  for name in NO_PROXY no_proxy; do
+    if [[ "${!name:-}" =~ $PLAIN_LIST ]]; then export "$name"; fi
+  done
+  exec "$@"
+)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SKILLS="open-web-lead-engine demand-signal-scan competitor-teardown creator-shortlist"
 WORK="$(mktemp -d)"
 cd "$ROOT/skills"
-for s in $SKILLS; do npx --yes skills-ref validate "$s" >/dev/null; done
+for s in $SKILLS; do with_network npx --yes skills-ref validate "$s" >/dev/null; done
 ZIP="$HOME/Desktop/apify-growth-kit-skills-v1.5.zip"
 zip -r -X -q "$WORK/skills.zip" $SKILLS -x '*.DS_Store'
 mv "$WORK/skills.zip" "$ZIP"
 COPYFILE_DISABLE=1 tar -czf "$WORK/skills.tgz" $SKILLS
 find $SKILLS -type f | sort | xargs shasum -a 256 > "$WORK/SHA256SUMS"
 APIFY_TOKEN="$(grep -E '^APIFY_TOKEN=' "$HOME/.claude/.env" | head -1 | cut -d= -f2- | tr -d "\"' ")"
-export APIFY_TOKEN WORK
-python3 - <<'PY'
+# Only the upload gets the token. -I keeps Python from importing modules out of skills/.
+APIFY_TOKEN="$APIFY_TOKEN" WORK="$WORK" with_network python3 -I - <<'PY'
 import hashlib, json, os, urllib.request
 tok, work = os.environ["APIFY_TOKEN"], os.environ["WORK"]
 H = {"Authorization": "Bearer " + tok, "User-Agent": "apify-replit-growth-kit/bundle"}
